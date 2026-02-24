@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>공부 타이머 + 캐릭터 성장 (간단)</title>
+  <style>
+    /* 간단한 스타일: 모바일 친화적, 보기 편하게 */
+    body{font-family:Arial,Helvetica,sans-serif;background:#f9f9fb;color:#222;margin:0;padding:12px;display:flex;justify-content:center;}
+    .wrap{max-width:420px;width:100%;background:#fff;padding:16px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.06);}
+    h1{text-align:center;font-size:18px;margin:4px 0 12px;}
+    label{display:block;margin-top:8px;font-size:14px;}
+    input[type=number]{width:100px;padding:8px;font-size:14px;margin-top:6px;}
+    .btns{display:flex;gap:8px;margin-top:10px;}
+    button{flex:1;padding:10px;font-size:15px;border-radius:6px;border:1px solid #ccc;background:#fff;cursor:pointer;}
+    button:disabled{opacity:0.6;cursor:default;}
+    .timer{font-size:56px;text-align:center;margin:14px 0;font-weight:700;}
+    .status{text-align:center;font-size:14px;margin-bottom:8px;}
+    .progress{font-family:monospace;text-align:center;margin-bottom:10px;}
+    .avatar-area{display:flex;flex-direction:column;align-items:center;gap:8px;margin-top:8px;}
+    .avatar img{width:160px;height:160px;object-fit:cover;border-radius:6px;border:1px solid #eee;box-shadow:0 2px 6px rgba(0,0,0,0.08);}
+    .avatar-placeholder{width:160px;height:160px;display:flex;align-items:center;justify-content:center;font-size:48px;background:#fff;border-radius:6px;border:1px solid #eee;}
+    .hint{font-size:12px;color:#666;text-align:center;margin-top:10px;}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>공부 타이머 + 캐릭터 성장</h1>
+
+    <label>공부 시간 (분)</label>
+    <input id="minutes" type="number" min="1" value="1" />
+
+    <div class="btns">
+      <button id="startBtn">시작</button>
+      <button id="stopBtn" disabled>중지</button>
+    </div>
+
+    <div class="timer" id="timerDisplay">00:00</div>
+
+    <div class="status" id="statusText"></div>
+    <div class="progress" id="progressText"></div>
+
+    <div class="avatar-area">
+      <form id="uploadForm">
+        <input id="avatarInput" type="file" accept="image/*" />
+      </form>
+      <div class="avatar">
+        <div id="avatarBox" class="avatar-placeholder">🛡️⚔️</div>
+      </div>
+    </div>
+
+    <div class="hint">이미지를 올리면 브라우저에 저장됩니다. 서버 필요 없음.</div>
+  </div>
+
+  <script>
+    // ----------------------------
+    // 초등학생용 쉽게 설명 + 변수 정리
+    // ----------------------------
+    // 재연 — 이 코드는 네가 요청한 규칙대로 경험치/레벨을 계산하도록 만들었어.
+    // character: 캐릭터의 상태를 담는 상자(이름, 레벨, 경험치, 이미지)
+    // localStorage: 브라우저 안에 저장하는 상자(다시 열어도 저장된 값 유지)
+
+    // 기본 설정 (바꿀 수 있음)
+    const BASE_GAIN = 1.0;           // 레벨1일 때 초당 기본 획득 경험치
+    const GAIN_INCREMENT_RATIO = 0.7;// 레벨이 오를 때마다 기본 획득량의 0.7배씩 더해짐
+
+    // 레벨업에 필요한 경험치 계산 (레벨 1은 100, 레벨이 오를 때마다 +50)
+    function requiredExp(level) {
+      return 100 + (level - 1) * 50;
+    }
+    // 초당 획득량 계산 (level 1: base, level2: base*(1+0.7), level3: base*(1+0.7*2) ...)
+    function gainPerSecond(level) {
+      return BASE_GAIN * (1 + GAIN_INCREMENT_RATIO * (level - 1));
+    }
+
+    // 캐릭터 초기값 (localStorage에 있는지 확인하고 없으면 새로 만든다)
+    const STORAGE_KEY = "study_timer_character_v1";
+    let character = {
+      name: "용사",
+      level: 1,
+      exp: 0,
+      avatarDataUrl: null // 이미지 데이터(URL)
+    };
+    function loadCharacter() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          // 안전하게 필요한 필드만 복사
+          character.name = parsed.name || character.name;
+          character.level = parsed.level || character.level;
+          character.exp = parsed.exp || character.exp;
+          character.avatarDataUrl = parsed.avatarDataUrl || character.avatarDataUrl;
+        }
+      } catch (e) {
+        console.warn("로드 실패", e);
+      }
+    }
+    function saveCharacter() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(character));
+    }
+
+    // ----------------------------
+    // UI 요소 연결
+    // ----------------------------
+    const minutesInput = document.getElementById("minutes");
+    const startBtn = document.getElementById("startBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const timerDisplay = document.getElementById("timerDisplay");
+    const statusText = document.getElementById("statusText");
+    const progressText = document.getElementById("progressText");
+    const avatarInput = document.getElementById("avatarInput");
+    const avatarBox = document.getElementById("avatarBox");
+
+    // ----------------------------
+    // 타이머 로직
+    // ----------------------------
+    let timerInterval = null;
+    let remainingSeconds = 0;
+
+    function updateStatusUI() {
+      const need = requiredExp(character.level);
+      const current = Math.floor(character.exp);
+      const gain = gainPerSecond(character.level);
+      statusText.textContent = `${character.name} - 레벨: ${character.level}, 경험치: ${current}/${need} (초당 +${gain.toFixed(1)})`;
+
+      const percent = Math.min(100, Math.floor((character.exp / need) * 100));
+      const bars = "#".repeat(Math.floor(percent/10)) + ".".repeat(10 - Math.floor(percent/10));
+      progressText.textContent = `EXP: [${bars}] ${percent}%`;
+    }
+
+    function renderAvatar() {
+      if (character.avatarDataUrl) {
+        avatarBox.innerHTML = "";
+        const img = document.createElement("img");
+        img.src = character.avatarDataUrl;
+        img.alt = "용사";
+        img.style.width = "160px";
+        img.style.height = "160px";
+        img.style.objectFit = "cover";
+        img.style.borderRadius = "6px";
+        avatarBox.appendChild(img);
+      } else {
+        avatarBox.innerHTML = "🛡️⚔️";
+      }
+    }
+
+    function tickOnce() {
+      if (remainingSeconds <= 0) {
+        stopTimer();
+        return;
+      }
+      // 1초마다 경험치 획득
+      const gain = gainPerSecond(character.level);
+      character.exp += gain;
+
+      // 레벨업 체크 (여러 레벨이 한 번에 오를 수도 있으니 while)
+      while (character.exp >= requiredExp(character.level)) {
+        const need = requiredExp(character.level);
+        character.exp -= need;
+        character.level += 1;
+        // 알림: 브라우저 알림 대신 간단한 창에 띄움
+        alert(`${character.name} 레벨업! 레벨 ${character.level}`);
+      }
+
+      remainingSeconds -= 1;
+      const m = String(Math.floor(remainingSeconds / 60)).padStart(2,"0");
+      const s = String(remainingSeconds % 60).padStart(2,"0");
+      timerDisplay.textContent = `${m}:${s}`;
+      updateStatusUI();
+    }
+
+    function startTimer() {
+      const minutes = parseInt(minutesInput.value) || 0;
+      if (minutes <= 0) {
+        alert("1분 이상 입력하세요!");
+        return;
+      }
+      remainingSeconds = minutes * 60;
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      // 즉시 경험치 한 번 적용하려면 tickOnce(); 호출(지금은 바로 호출)
+      tickOnce();
+      timerInterval = setInterval(tickOnce, 1000);
+    }
+
+    function stopTimer() {
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      // 타이머 종료 시 브라우저에 저장
+      saveCharacter();
+    }
+
+    // ----------------------------
+    // 이미지 업로드 처리 (FileReader 사용)
+    // ----------------------------
+    avatarInput.addEventListener("change", function(e){
+      const file = e.target.files[0];
+      if (!file) return;
+      if (!file.type.startsWith("image/")) {
+        alert("이미지 파일을 선택하세요!");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        // evt.target.result 는 데이터 URL (작은 이미지는 바로 저장 가능)
+        character.avatarDataUrl = evt.target.result;
+        renderAvatar();
+        saveCharacter();
+      };
+      // 이미지 파일을 읽어서 데이터 URL로 변환 (브라우저 메모리에 저장)
+      reader.readAsDataURL(file);
+    });
+
+    // ----------------------------
+    // 버튼 연결
+    // ----------------------------
+    startBtn.addEventListener("click", startTimer);
+    stopBtn.addEventListener("click", stopTimer);
+
+    // 초기화: 로드하고 화면에 표시
+    loadCharacter();
+    updateStatusUI();
+    renderAvatar();
+  </script>
+</body>
+</html>
